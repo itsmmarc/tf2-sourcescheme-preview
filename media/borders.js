@@ -758,8 +758,8 @@
   $('#g-off').addEventListener('click', e => {
     const bt = e.target.closest('[data-off]'), g = G();
     if (!bt || bt.dataset.off === g.offsetMode) return;
-    // custom starts from what the previous method wrote (edit it in the strip table)
-    if (bt.dataset.off === 'custom') g.custom = Gradient.offsetsFor(g);
+    // custom starts from what the previous method wrote, and opens the strip table to edit it in
+    if (bt.dataset.off === 'custom') { g.custom = Gradient.offsetsFor(g); $('#g-details').open = true; }
     g.offsetMode = bt.dataset.off; change();
   });
   $('#g-lines').addEventListener('change', e => {
