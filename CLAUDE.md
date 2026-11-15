@@ -4,7 +4,7 @@ A VS Code extension that previews a Team Fortress 2 HUD's `resource/sourcescheme
 
 It also has a border preview: one resizable panel drawn with borders from `resource/clientscheme.res` or `resource/sourcescheme.res` and its `#base` chain (a sourcescheme chain ends with the built-in `SourceSchemeBase.res`; a file in both chains uses the ClientScheme).
 
-Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.6.9.
+Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.7.0.
 
 ## Build and install
 
@@ -27,10 +27,11 @@ Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main
 | `media/webview.js` | Webview chrome: toolbar, zoom, sidebar inspector, state persistence, messages from the host. |
 | `media/borders.js`, `media/borders.css` | The border preview webview (ClientScheme or SourceScheme; the host sends `kind` and `engineKey`): one border, or three slots with the "Button borders" checkbox; border dropdowns in the side panel (things the game reads), preview-only settings in the toolbar (Button borders, Show inset, bgcolor dropdown over scheme colors, wide/tall fields, zoom); the resizable panel with hover/press states. Draws with `Preview.lineLayers` and `Preview.imageBorderCss` from `preview.js`. The CodeLens always shows Preview · Armed · Selected; Armed and Selected turn Button borders on. |
 | `media/vgui.css`, `media/webview.css` | Mock dialog styles and webview chrome styles. |
+| `media/gradient.js` | The gradient border editor's model, shared by host and webview: color stops (`at` 0–100, `color` ref, `mid` 5–95) per side group (`all` when sides are linked), sampled into 1px lines (`linesFor`: line i at i/(n-1), Smooth blends in linear light, Stripes switches at the midpoint; a sample on a stop writes the stop's own reference), offset modes (none, stair `i i`, rstair, custom), `fromBorder` (a stop per line, so it reproduces the file), `readComment` and `borderEdit` (rewrites the border's `inset` and sides in place, keeps its other keys and comments, saves the model as `// gradient-editor {json}` on the line above). |
 | `media/fonts.js`, `media/vtf.js` | Font loading and substitution; VTF texture decoding for image borders. |
 | `media/engine_base.res` | The game's real `SourceSchemeBase.res`, built in as the end of every `#base` chain. |
 
-Host→webview messages: `scheme`, `font`, `image`, `strings`, `layouts` (`[{ tab, files, missing }]`), `showTab` (an options tab, when its `optionssub*.res` is opened or typed in), `settings` (screen height), `zoom` (`in`/`out`/`fit`/`reset`), `resetSize`, `empty` (`hud`: the HUD's name when it has an `info.vdf` but no scheme, which shows the create button). Webview→host: `ready`, `open`, `image`, `state`, `createScheme`. The border preview gets `scheme`, `image`, `settings`, `empty` and `border` (`name` and `slot` 0–2, from a CodeLens link). It doesn't follow the editor cursor; the user found that clunky.
+Host→webview messages: `scheme`, `font`, `image`, `strings`, `layouts` (`[{ tab, files, missing }]`), `showTab` (an options tab, when its `optionssub*.res` is opened or typed in), `settings` (screen height), `zoom` (`in`/`out`/`fit`/`reset`), `resetSize`, `empty` (`hud`: the HUD's name when it has an `info.vdf` but no scheme, which shows the create button). Webview→host: `ready`, `open`, `image`, `state`, `createScheme`. The border preview gets `scheme`, `font`, `image`, `settings`, `empty`, `border` (`name` and `slot` 0–2, from a CodeLens link) and `editFailed`, and sends `editBorder` (`fsPath`, `name`, `model`, `colors`: the stops' resolved RGBA), which the host applies as a `WorkspaceEdit`, coalescing edits that arrive while one is applying. It doesn't follow the editor cursor; the user found that clunky.
 
 Contributed commands are `tf2SourceScheme.openPreview`, `openBorderPreview` (editor title, when `tf2SchemeFile`), `previewBorder` (CodeLens only), plus `zoomIn`, `zoomOut`, `zoomFit`, `zoomReset` and `resetWindowSize`. All but the first appear only in `webview/context`, scoped by `webviewId == 'tf2SourceScheme.preview'`; Reset Window Size also needs `tf2Resizable`, set through `data-vscode-context` on resizable frames.
 
@@ -111,6 +112,11 @@ Sources: Source SDK 2013 (`ValveSoftware/source-sdk-2013`, `src/vgui2/vgui_contr
 - Order: disabled (if set) → selected (if set and selected) → armed (if set and armed) → `border_default` (if set) → `Button::GetBorder`, which gives `ButtonDepressedBorder` when depressed and `ButtonBorder` otherwise.
 - Pressing a button calls `SetSelected(true)` (`Button::OnMousePressed`), which also clears armed unless `stay_armed_on_click`. So while held it draws `border_selected`, else `border_default`, else `ButtonDepressedBorder`; `border_armed` doesn't show while pressed.
 - HUD panels scale by screen height ÷ 480, so the border preview shows `wide`/`tall` in those units.
+
+**Gradient editor and text preview** (border preview, 0.7.0)
+- The user's answers: writes live into the file; raw `R G B A` for blended strips, with a searchable dropdown of scheme colors for stops; settings saved in a comment above the border; Smooth and Stripes only; stop 0% is line 1 (outer); link-sides toggle (on by default); offsets None/Staircase/Reverse staircase/Custom; inset as four linked sliders, 0 to the thickness; thickness slider 1–32, any number typed. The editor is docked in the side panel and edits existing line borders only.
+- Lines have no engine limit that we know of (`Border::ParseSideSettings` counts the side's subkeys), and each is 1 screen px at any resolution.
+- Text preview fonts: ClientScheme fonts are assumed to scale by screen height ÷ 480 (HUD proportional base), SourceScheme fonts by ÷ 1080. The ClientScheme scaling hasn't been checked in-game.
 
 **HUD layout files** (`resource/optionssub*.res`; matches the user's 1440p mouse and video screenshots to the pixel in position)
 - Sizes and positions follow `ComputeWide`/`ComputeTall`/`ComputePos` in `Panel.cpp` (the current TF2 code): `r`/`c` alignment, `s`/`p` proportional prefixes, `+`/`-` operators between terms (`"100-23"`, `"254+5"`), `f`/`p`/`o`/`s` sizes, `proportionalToParent` (else the parent size is the screen). Proportional values truncate toward zero (`-1` is `-1`px at 1440p, measured).

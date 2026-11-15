@@ -10,6 +10,7 @@
   const vscode = acquireVsCodeApi();
   const { Scheme, rgbaCss } = window.SchemeLib;
   const Preview = window.Preview;
+  const Gradient = window.Gradient;
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -39,11 +40,15 @@
     size: Array.isArray(saved.size) ? saved.size : DEFAULT_SIZE.slice(),
     zoom: saved.zoom || 1, bg: saved.bg || '', showInset: !!saved.showInset,
     hover: false, down: false,
+    // the text preview: a label in the panel's inset area, in one of the scheme's fonts
+    text: Object.assign({ on: true, str: 'Sample Text', font: 'Default', align: 'center', color: '255 255 255 255' }, saved.text || {}),
+    edit: null, // the gradient editor: { name, fsPath, model, side, sel, dirty, sentAt, fromComment }
   };
   while (S.slots.length < 3) S.slots.push('');
-  const persist = () => vscode.setState({ slots: S.slots, slotsOn: S.slotsOn, target: S.target, size: S.size, zoom: S.zoom, bg: S.bg, showInset: S.showInset });
+  const persist = () => vscode.setState({ slots: S.slots, slotsOn: S.slotsOn, target: S.target, size: S.size, zoom: S.zoom, bg: S.bg, showInset: S.showInset, text: S.text });
   const scale = () => S.yres / 480; // HUD panels are laid out on the 480-line proportional base
   const hpx = v => Math.floor(v * scale() + 1e-6);
+  const resolveRgba = ref => { const r = S.scheme && S.scheme.resolve(ref); return r && r.ok ? r.rgba : null; };
 
   // ---------- layout ----------
   const comboHtml = (id, label, placeholder) => `
@@ -70,7 +75,7 @@
     <main class="main">
       <section class="stagewrap" id="stagewrap">
         <div class="bstage" id="stage">
-          <div class="bpanel" id="panel"><div class="binset" id="insetbox" hidden></div><div class="bgrip" id="grip" title="Drag to resize. Double-click to reset."></div></div>
+          <div class="bpanel" id="panel"><div class="btext" id="btext"></div><div class="binset" id="insetbox" hidden></div><div class="bgrip" id="grip" title="Drag to resize. Double-click to reset."></div></div>
         </div>
       </section>
       <aside class="side" id="side" aria-label="Border preview settings">
@@ -83,6 +88,15 @@
           ${comboHtml('cin' + i, s.key + ': type to search borders', 'Not set')}
           <div class="sdetail"></div>
         </div>`).join('')}
+        <section class="gedit" id="gedit" hidden aria-label="Gradient editor"></section>
+        <h3><label class="tog" title="Draw a label in the panel's inset area"><input type="checkbox" id="x-on"> Text preview</label></h3>
+        <div class="tcard" id="tcard">
+          <label class="gf"><span class="lbl">Text</span><input class="cin solo" id="x-str" spellcheck="false" aria-label="Preview text"></label>
+          <div class="gf"><span class="lbl">Font</span><div class="fcombo">${comboHtml('x-font', 'Font: type to search the scheme\'s fonts', 'Default')}</div></div>
+          <div class="gf"><span class="lbl">Color</span><div class="xcombo">${comboHtml('x-col', 'Text color: type to search colors, or enter R G B A', '255 255 255 255')}</div></div>
+          <div class="gf"><span class="lbl">Align</span><div class="seg" id="x-align" role="radiogroup" aria-label="Text alignment">${['west', 'center', 'east'].map(a => `<button data-a="${a}" role="radio">${a}</button>`).join('')}</div></div>
+          <div class="val muted" id="x-info"></div>
+        </div>
         <h3>#base chain <span class="count" id="ncount"></span></h3><ol class="chain" id="chain"></ol>
       </aside>
     </main>
@@ -95,6 +109,8 @@
     else if (m.type === 'image') loadImage(m);
     else if (m.type === 'settings') { S.yres = m.screenHeight || 1440; render(); }
     else if (m.type === 'border') setFromLens(m.name, m.slot || 0);
+    else if (m.type === 'font') loadFont(m);
+    else if (m.type === 'editFailed') { if (S.edit) { S.edit.failed = `Couldn't find ${m.name} in ${m.file} to write to.`; updateEditor(); } }
     else if (m.type === 'empty') showEmpty();
   });
 
@@ -104,12 +120,21 @@
     S.files = files; S.label = m.label; S.missing = m.missing || [];
     // sourcescheme.res ends with the game's own SourceSchemeBase.res
     S.scheme = new Scheme({ files, entry: m.entry, engineKey: m.engineKey || null });
+    S.kind = m.kind;
     $('#kind').textContent = m.kind === 'source' ? 'SourceScheme borders' : 'ClientScheme borders';
     const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
     S.names = [...S.scheme.borders.values()].map(b => b.key).sort(byName);
     S.colorNames = [...S.scheme.colors.values()].filter(c => !c.block).map(c => c.key).sort(byName);
+    S.fontNames = [...S.scheme.fonts.values()].filter(f => f.block).map(f => f.key).sort(byName);
     $('.main').hidden = false;
     const empty = $('#empty'); if (empty) empty.remove();
+    if (S.edit) syncEditor();
+    render();
+  }
+  async function loadFont(m) {
+    const bin = atob(m.data), buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    await window.Fonts.registerFile(m.path, buf.buffer, m.names || []);
     render();
   }
 
@@ -158,7 +183,10 @@
     const bgRes = sc && S.bg.trim() ? sc.resolve(S.bg) : null;
     const under = bgRes && bgRes.ok ? bgRes.rgba : null;
     let css0 = '';
-    const b = sc && pick.name ? sc.border(pick.name) : null;
+    let b = sc && pick.name ? sc.border(pick.name) : null;
+    // the border being edited draws from the editor straight away, not after the file round trip
+    if (b && b.kind === 'lines' && S.edit && S.edit.name.toLowerCase() === b.name.toLowerCase())
+      b = Object.assign({}, b, { sides: Gradient.sidesFor(S.edit.model, resolveRgba), inset: S.edit.model.inset.slice() });
     let bgc = under;
     if (b && b.kind === 'image') {
       const tint = b.color ? sc.resolve(b.color) : null, rgba = tint && tint.ok ? tint.rgba.slice(0, 3).concat(255) : null, img = imageFor(b.image);
@@ -181,6 +209,7 @@
     box.hidden = !S.showInset;
     Object.assign(box.style, { left: l + 'px', top: t + 'px', right: r + 'px', bottom: bt + 'px' });
     box.title = `inset ${l} ${t} ${r} ${bt}`;
+    renderText(b);
     renderSide();
   }
 
@@ -219,6 +248,9 @@
       // only undefined line colors are worth a row; the lines themselves are in the file
       const bad = Object.values(b.sides).flat().filter(l => !l.ok);
       body += bad.map(l => `<div class="val">${defLink(l.entry.node, l.ref)} <span class="bad">undefined</span></div>`).join('');
+      const editing = S.edit && S.edit.name.toLowerCase() === m.key.toLowerCase();
+      if (m.node.file.virtual) body += `<div class="val muted">In the game's SourceSchemeBase.res, so the gradient editor can't change it. Define it in your HUD to edit it.</div>`;
+      else body += `<div class="val"><button class="gbtn" data-edit="${esc(m.key)}"${editing ? ' disabled' : ''}>${editing ? 'Editing below' : 'Edit gradient'}</button></div>`;
     }
     return { at: loc((via[0] || m).node), body };
   }
@@ -377,6 +409,374 @@
     setTarget(+el.dataset.i);
   }));
 
+  // ---------- the gradient editor ----------
+  // A Photoshop-style gradient of color stops, sampled into a line border's
+  // 1px strips: line 1 (the outer edge) at 0%, the innermost at 100%. Every
+  // change is written into the border's file straight away, with the
+  // editor's settings in a comment above the border so it opens the same way
+  // next time.
+  const OFFSET_MODES = [['none', 'None'], ['stair', 'Staircase'], ['rstair', 'Reverse staircase'], ['custom', 'Custom']];
+  const SIDE_LABEL = { left: 'Left', top: 'Top', right: 'Right', bottom: 'Bottom' };
+  const INSET_LABEL = ['Left', 'Top', 'Right', 'Bottom'];
+  const ged = $('#gedit');
+  ged.innerHTML = `
+    <div class="ghead"><h3>Gradient editor</h3><button class="gbtn" id="g-close" title="Close the editor (your changes are already in the file)">Done</button></div>
+    <div class="gname" id="g-name"></div>
+    <div class="gnote" id="g-note" hidden></div>
+    <div class="gf"><span class="lbl">Sides</span><label class="tog" title="One gradient for all four sides"><input type="checkbox" id="g-link"> Link sides</label></div>
+    <div class="seg gsides" id="g-sides" role="tablist" aria-label="Side">${Gradient.SIDES.map(k => `<button data-side="${k}" role="tab">${SIDE_LABEL[k]}</button>`).join('')}</div>
+    <div class="gf"><span class="lbl">Method</span><select id="g-method"><option value="smooth">Smooth</option><option value="stripes">Stripes</option></select>
+      <button class="gbtn" id="g-rev" title="Flip the gradient">Reverse</button></div>
+    <div class="gf"><span class="lbl">Thickness</span><input type="range" id="g-n" min="1" max="${Gradient.MAX_SLIDER}" step="1" aria-label="Thickness (strips)">
+      <input class="num" type="number" id="g-nn" min="1" max="256" step="1" aria-label="Thickness (strips)"><span class="muted">strips</span></div>
+    <div class="gtrack" id="g-track" title="Click to add a stop. Drag a stop to move it, or down off the bar to remove it. Drag a diamond to move the midpoint.">
+      <div class="gbar" id="g-bar"></div>
+      <div class="gstops" id="g-stops"></div>
+    </div>
+    <div class="gf"><span class="lbl" id="g-loclbl">Location</span><input class="num" type="number" id="g-loc" min="0" max="100" step="0.1"><span class="muted">%</span>
+      <button class="gbtn icon" id="g-del" title="Delete the selected stop" aria-label="Delete the selected stop">🗑</button></div>
+    <div class="gf gstopcol"><span class="lbl">Color</span><div class="gcombo">${comboHtml('g-col', 'Stop color: type to search colors, or enter R G B A', 'R G B A')}</div>
+      <input type="color" id="g-pick" title="Pick the stop's R G B (keeps its alpha)"></div>
+    <div class="gf"><span class="lbl">Alpha</span><input type="range" id="g-alpha" min="0" max="255" step="1" aria-label="Stop alpha"><input class="num" type="number" id="g-alphan" min="0" max="255" step="1" aria-label="Stop alpha"></div>
+    <div class="gf"><span class="lbl">Offsets</span><select id="g-off">${OFFSET_MODES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div class="gf"><span class="lbl">Inset</span><label class="tog" title="One inset for all four sides"><input type="checkbox" id="g-ilink"> Link</label></div>
+    <div id="g-inset"></div>
+    <div class="gf"><span class="lbl">Strips</span><span class="muted" id="g-sum"></span></div>
+    <div class="gstrips" id="g-strips"></div>
+    <table class="glines" id="g-lines"></table>`;
+
+  const G = () => S.edit && Gradient.groupFor(S.edit.model, S.edit.side);
+  const selStop = () => { const g = G(); return g && S.edit.sel.kind === 'stop' ? g.stops[S.edit.sel.i] : null; };
+
+  function openEditor(name) {
+    const sc = S.scheme;
+    if (!sc) return;
+    const { m } = sc.borderEntry(name);
+    const b = sc.border(name);
+    if (!m || !m.block || !b || b.kind !== 'lines' || m.node.file.virtual) return;
+    const saved = Gradient.readComment(m.node.file.text, m.node.keyS);
+    S.edit = { name: m.key, fsPath: m.node.file.fsPath, model: saved || Gradient.fromBorder(b), side: 'left', sel: { kind: 'stop', i: 0 }, dirty: false, sentAt: 0, fromComment: !!saved, failed: '' };
+    ged.hidden = false;
+    updateEditor(); render();
+    ged.scrollIntoView({ block: 'nearest' });
+  }
+  function closeEditor() { flushApply(); S.edit = null; ged.hidden = true; render(); }
+
+  // a new scheme from the host (often our own edit coming back): follow the
+  // border's file, and check the file still says what the editor would write
+  function syncEditor() {
+    const { m } = S.scheme.borderEntry(S.edit.name);
+    if (m && m.block && !m.node.file.virtual) { S.edit.fsPath = m.node.file.fsPath; S.edit.name = m.key; S.edit.missing = false; S.edit.failed = ''; }
+    else S.edit.missing = true;
+    updateEditor();
+  }
+
+  // every change: redraw, and write it into the file
+  function change() {
+    S.edit.dirty = true; S.edit.failed = '';
+    updateEditor(); render(); scheduleApply();
+  }
+  let applyTimer = 0;
+  function scheduleApply() { if (!applyTimer) applyTimer = setTimeout(flushApply, 40); }
+  function flushApply() {
+    clearTimeout(applyTimer); applyTimer = 0;
+    if (!S.edit || !S.edit.dirty || S.edit.missing) return;
+    const colors = {};
+    for (const g of Object.values(S.edit.model.groups)) for (const st of g.stops) { const c = resolveRgba(st.color); if (c) colors[st.color] = c; }
+    S.edit.sentAt = Date.now();
+    vscode.postMessage({ type: 'editBorder', fsPath: S.edit.fsPath, name: S.edit.name, model: Gradient.clone(S.edit.model), colors });
+  }
+
+  const hex = c => '#' + c.slice(0, 3).map(v => Math.max(0, Math.min(255, v | 0)).toString(16).padStart(2, '0')).join('');
+  const gradCss = g => {
+    const pts = [];
+    for (let t = 0; t <= 100; t += 0.5) pts.push(`${rgbaCss(Gradient.sample(g, t, resolveRgba).rgba)} ${t}%`);
+    return `linear-gradient(to right, ${pts.join(',')})`;
+  };
+  const setVal = (el, v) => { if (document.activeElement !== el) el.value = v; };
+
+  function updateEditor() {
+    const E = S.edit;
+    if (!E) { ged.hidden = true; return; }
+    const g = G(), M = E.model, sc = S.scheme;
+    if (E.sel.kind === 'stop' && !g.stops[E.sel.i]) E.sel = { kind: 'stop', i: 0 };
+    if (E.sel.kind === 'mid' && !g.stops[E.sel.i]) E.sel = { kind: 'stop', i: 0 };
+    // which border, and where
+    const ent = sc && sc.borderEntry(E.name).m;
+    $('#g-name').innerHTML = `<b>${esc(E.name)}</b> ${ent && ent.block ? loc(ent.node) : ''}`;
+    // notes
+    let note = '';
+    const b = sc && sc.border(E.name);
+    const pending = Date.now() - E.sentAt < 1500 || applyTimer;
+    if (E.failed) note = esc(E.failed);
+    else if (E.missing) note = `${esc(E.name)} isn't defined any more, so changes aren't written.`;
+    else if (b && b.kind === 'lines' && (E.fromComment || E.dirty) && !pending && !Gradient.matches(M, b, resolveRgba))
+      note = `The border in the file doesn't match these settings, so it was probably edited by hand. Any change here overwrites it. <a href="#" id="g-fromfile">Start from the file's lines</a>`;
+    const ne = $('#g-note'); ne.hidden = !note; ne.innerHTML = note;
+    // sides
+    $('#g-link').checked = M.link;
+    $('#g-sides').hidden = M.link;
+    document.querySelectorAll('#g-sides [data-side]').forEach(bt => { const on = bt.dataset.side === E.side; bt.classList.toggle('on', on); bt.setAttribute('aria-selected', on); });
+    // method and thickness
+    setVal($('#g-method'), g.method);
+    const nr = $('#g-n'); nr.max = Math.max(Gradient.MAX_SLIDER, g.n); setVal(nr, g.n);
+    setVal($('#g-nn'), g.n);
+    // the bar, with a tick where each strip samples it
+    const ticks = Array.from({ length: g.n }, (_, i) => `<i style="left:${g.n === 1 ? 0 : i / (g.n - 1) * 100}%"></i>`).join('');
+    $('#g-bar').innerHTML = `<div class="gfill" style="background:${gradCss(g)}"></div><div class="gticks">${ticks}</div>`;
+    const st = Gradient.sortedStops(g);
+    let html = '';
+    st.forEach((s, k) => {
+      const c = resolveRgba(s.color);
+      const sel = E.sel.kind === 'stop' && E.sel.i === s.i;
+      html += `<div class="gstop${sel ? ' sel' : ''}${E.removing === s.i ? ' rm' : ''}${c ? '' : ' bad'}" data-stop="${s.i}" style="left:${s.at}%" title="${esc(s.color)} at ${s.at}%"><i style="background:${c ? rgbaCss(c) : 'transparent'}"></i></div>`;
+      const nx = st[k + 1];
+      // midpoints show beside the selected stop, as in Photoshop, or when one is picked
+      const near = (E.sel.kind === 'stop' && (E.sel.i === s.i || (nx && E.sel.i === nx.i))) || (E.sel.kind === 'mid' && E.sel.i === s.i);
+      if (nx && nx.at > s.at && near) html += `<div class="gmid${E.sel.kind === 'mid' && E.sel.i === s.i ? ' sel' : ''}" data-mid="${s.i}" style="left:${s.at + (nx.at - s.at) * s.mid / 100}%" title="Midpoint ${s.mid}%"></div>`;
+    });
+    $('#g-stops').innerHTML = html;
+    // the selected stop or midpoint
+    const ss = selStop();
+    $('#g-loclbl').textContent = E.sel.kind === 'mid' ? 'Midpoint' : 'Location';
+    setVal($('#g-loc'), E.sel.kind === 'mid' ? g.stops[E.sel.i].mid : ss ? ss.at : '');
+    $('#g-del').disabled = !ss || g.stops.length <= 2;
+    const stopRows = [...document.querySelectorAll('.gstopcol, #g-alpha')];
+    stopRows.forEach(el => el.closest('.gf').classList.toggle('dim', !ss));
+    gcombo.sync();
+    const sc0 = ss ? resolveRgba(ss.color) : null;
+    $('#g-col').classList.toggle('bad', !!ss && !sc0);
+    if (sc0) { setVal($('#g-pick'), hex(sc0)); setVal($('#g-alpha'), sc0[3]); setVal($('#g-alphan'), sc0[3]); }
+    // offsets and inset
+    setVal($('#g-off'), g.offsetMode);
+    $('#g-ilink').checked = M.insetLink;
+    const maxN = Math.max(...Object.values(M.groups).map(x => x.n));
+    const imax = Math.max(1, maxN, ...M.inset);
+    const ins = $('#g-inset');
+    const rows = M.insetLink ? [['All', 0]] : INSET_LABEL.map((l, i) => [l, i]);
+    if (ins.dataset.shape !== String(M.insetLink) || !ins.contains(document.activeElement)) {
+      ins.dataset.shape = String(M.insetLink);
+      ins.innerHTML = rows.map(([l, i]) => `<div class="gf gin"><span class="lbl">${l}</span><input type="range" min="0" max="${imax}" step="1" value="${M.inset[i]}" data-in="${i}" aria-label="Inset ${l}"><input class="num" type="number" min="0" step="1" value="${M.inset[i]}" data-in="${i}" aria-label="Inset ${l}"></div>`).join('');
+    } else ins.querySelectorAll('[data-in]').forEach(el => { if (el.type === 'range') el.max = imax; setVal(el, M.inset[+el.dataset.in]); });
+    // what gets written: each strip, its color and its offset
+    const lines = Gradient.linesFor(g, resolveRgba);
+    $('#g-sum').textContent = `${g.n} × 1px${M.link ? ', every side' : `, ${SIDE_LABEL[E.side].toLowerCase()}`}. Strips never scale: ${g.n}px at any resolution.`;
+    $('#g-strips').innerHTML = lines.map((l, i) => `<i style="background:${rgbaCss(l.rgba)}" title="${i + 1}: ${esc(l.ref)}"></i>`).join('');
+    const tb = $('#g-lines');
+    if (!tb.contains(document.activeElement)) {
+      const custom = g.offsetMode === 'custom';
+      tb.innerHTML = `<tr><th>#</th><th>color</th><th>offset</th></tr>` + lines.map((l, i) => `<tr><td class="muted">${i + 1}</td>
+        <td><span class="line">${sw(l.rgba)}<code class="${l.stop >= 0 ? 'named' : ''}">${esc(l.ref)}</code></span></td>
+        <td>${custom ? `<input class="num sm" type="number" step="1" value="${l.start}" data-ci="${i}" data-k="0" aria-label="Line ${i + 1} offset start"> <input class="num sm" type="number" step="1" value="${l.end}" data-ci="${i}" data-k="1" aria-label="Line ${i + 1} offset end">` : `<code>${l.offset}</code>`}</td></tr>`).join('');
+    }
+  }
+
+  // ---- editor controls ----
+  $('#g-close').addEventListener('click', closeEditor);
+  ged.addEventListener('click', e => {
+    if (e.target.id === 'g-fromfile') {
+      e.preventDefault();
+      const b = S.scheme.border(S.edit.name);
+      if (b && b.kind === 'lines') { S.edit.model = Gradient.fromBorder(b); S.edit.fromComment = false; S.edit.dirty = false; S.edit.sel = { kind: 'stop', i: 0 }; updateEditor(); render(); }
+      return;
+    }
+    const a = e.target.closest('[data-file]');
+    if (a) { e.preventDefault(); e.stopPropagation(); vscode.postMessage({ type: 'open', fsPath: a.dataset.file, offset: +a.dataset.off || 0 }); }
+  });
+  $('#g-link').addEventListener('change', e => {
+    const M = S.edit.model;
+    // linking copies the side being shown to every side; unlinking starts each side from the shared one
+    if (e.target.checked) M.groups = { all: Gradient.clone(M.groups[S.edit.side]) };
+    else M.groups = Object.fromEntries(Gradient.SIDES.map(k => [k, Gradient.clone(M.groups.all)]));
+    M.link = e.target.checked;
+    change();
+  });
+  $('#g-sides').addEventListener('click', e => {
+    const bt = e.target.closest('[data-side]');
+    if (!bt) return;
+    S.edit.side = bt.dataset.side; S.edit.sel = { kind: 'stop', i: 0 };
+    updateEditor();
+  });
+  $('#g-method').addEventListener('change', e => { G().method = e.target.value; change(); });
+  $('#g-rev').addEventListener('click', () => {
+    const g = G(), st = Gradient.sortedStops(g);
+    // mirror the stops; each midpoint moves to the segment it now sits in
+    const mids = st.map(s => s.mid);
+    g.stops = st.reverse().map((s, k) => ({ at: Math.round((100 - s.at) * 10) / 10, color: s.color, mid: k < mids.length - 1 ? 100 - mids[mids.length - 2 - k] : 50 }));
+    S.edit.sel = { kind: 'stop', i: 0 };
+    change();
+  });
+  const setN = v => {
+    const g = G();
+    v = Math.max(1, Math.min(256, Math.round(+v)));
+    if (!(v >= 1) || v === g.n) return;
+    if (g.offsetMode === 'custom') { while (g.custom.length < v) g.custom.push([0, 0]); g.custom.length = v; }
+    g.n = v; change();
+  };
+  $('#g-n').addEventListener('input', e => setN(e.target.value));
+  $('#g-nn').addEventListener('input', e => setN(e.target.value));
+  $('#g-nn').addEventListener('blur', e => { e.target.value = G().n; });
+  $('#g-loc').addEventListener('input', e => {
+    const g = G(), v = +e.target.value;
+    if (e.target.value === '' || isNaN(v)) return;
+    if (S.edit.sel.kind === 'mid') g.stops[S.edit.sel.i].mid = Math.max(5, Math.min(95, v));
+    else { const s = selStop(); if (!s) return; s.at = Math.max(0, Math.min(100, v)); }
+    change();
+  });
+  const delStop = () => {
+    const g = G();
+    if (S.edit.sel.kind !== 'stop' || g.stops.length <= 2) return;
+    g.stops.splice(S.edit.sel.i, 1);
+    S.edit.sel = { kind: 'stop', i: 0 };
+    change();
+  };
+  $('#g-del').addEventListener('click', delStop);
+  const gcombo = combo($('.gstopcol'), {
+    names: () => S.colorNames || [], free: true, none: 'Keep the current color',
+    meta: n => { const c = S.scheme.colors.get(n.toLowerCase()); return c ? c.value : ''; },
+    swatch: n => sw(resolveRgba(n)),
+    get: () => { const s = selStop(); return s ? s.color : ''; },
+    set: v => { const s = selStop(); v = v.trim(); if (!s || !v || v === s.color) return; const m = S.scheme && S.scheme.colors.get(v.toLowerCase()); s.color = m ? m.key : v; change(); },
+  });
+  // the color picker and alpha make the stop a raw R G B A
+  const setRgba = f => { const s = selStop(); if (!s) return; const c = (resolveRgba(s.color) || [255, 255, 255, 255]).slice(); f(c); s.color = c.join(' '); change(); };
+  $('#g-pick').addEventListener('input', e => setRgba(c => { const h = e.target.value; c[0] = parseInt(h.slice(1, 3), 16); c[1] = parseInt(h.slice(3, 5), 16); c[2] = parseInt(h.slice(5, 7), 16); }));
+  for (const id of ['#g-alpha', '#g-alphan']) $(id).addEventListener('input', e => { const v = Math.round(+e.target.value); if (e.target.value === '' || !(v >= 0 && v <= 255)) return; setRgba(c => { c[3] = v; }); });
+  $('#g-off').addEventListener('change', e => {
+    const g = G();
+    // custom starts from what the previous method wrote
+    if (e.target.value === 'custom') g.custom = Gradient.offsetsFor(g);
+    g.offsetMode = e.target.value; change();
+  });
+  $('#g-lines').addEventListener('change', e => {
+    const el = e.target.closest('[data-ci]');
+    if (!el) return;
+    const g = G(), i = +el.dataset.ci, k = +el.dataset.k, v = Math.round(+el.value) || 0;
+    while (g.custom.length < g.n) g.custom.push([0, 0]);
+    g.custom[i][k] = v; change();
+  });
+  $('#g-ilink').addEventListener('change', e => {
+    const M = S.edit.model;
+    M.insetLink = e.target.checked;
+    if (M.insetLink) M.inset = [0, 1, 2, 3].map(() => M.inset[0]);
+    change();
+  });
+  $('#g-inset').addEventListener('input', e => {
+    const el = e.target.closest('[data-in]');
+    if (!el || el.value === '') return;
+    const M = S.edit.model, v = Math.max(0, Math.round(+el.value) || 0);
+    if (M.insetLink) M.inset = [v, v, v, v]; else M.inset[+el.dataset.in] = v;
+    change();
+  });
+
+  // ---- the bar: add, drag and remove stops; drag midpoints ----
+  const track = $('#g-track');
+  track.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !S.edit) return;
+    e.preventDefault();
+    const g = G(), r = $('#g-bar').getBoundingClientRect();
+    const pct = x => Math.round(Math.max(0, Math.min(100, (x - r.left) / r.width * 100)) * 10) / 10;
+    const hitStop = e.target.closest('[data-stop]'), hitMid = e.target.closest('[data-mid]');
+    let drag;
+    if (hitMid) { S.edit.sel = { kind: 'mid', i: +hitMid.dataset.mid }; drag = 'mid'; }
+    else if (hitStop) { S.edit.sel = { kind: 'stop', i: +hitStop.dataset.stop }; drag = 'stop'; }
+    else {
+      // a click on the bar adds a stop with the color the gradient has there
+      const at = pct(e.clientX), smp = Gradient.sample(g, at, resolveRgba);
+      g.stops.push({ at, color: smp.stop >= 0 ? g.stops[smp.stop].color : smp.rgba.join(' '), mid: 50 });
+      S.edit.sel = { kind: 'stop', i: g.stops.length - 1 }; drag = 'stop';
+      change();
+    }
+    updateEditor();
+    track.setPointerCapture(e.pointerId);
+    const bottom = track.getBoundingClientRect().bottom;
+    const move = ev => {
+      const i = S.edit.sel.i;
+      if (drag === 'mid') {
+        const st = Gradient.sortedStops(g), k = st.findIndex(s => s.i === i), a = st[k], b = st[k + 1];
+        if (!b || b.at <= a.at) return;
+        const mid = Math.round(Math.max(5, Math.min(95, (pct(ev.clientX) - a.at) / (b.at - a.at) * 100)) * 10) / 10;
+        if (mid !== g.stops[i].mid) { g.stops[i].mid = mid; change(); }
+        return;
+      }
+      // dragged well below the bar: it goes when released
+      const rm = g.stops.length > 2 && ev.clientY > bottom + 24;
+      if (rm !== (S.edit.removing === i)) { S.edit.removing = rm ? i : null; updateEditor(); }
+      const at = pct(ev.clientX);
+      if (!rm && at !== g.stops[i].at) { g.stops[i].at = at; change(); }
+    };
+    const up = () => {
+      track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('lostpointercapture', up);
+      if (S.edit && S.edit.removing != null) { S.edit.removing = null; delStop(); }
+    };
+    track.addEventListener('pointermove', move); track.addEventListener('pointerup', up); track.addEventListener('lostpointercapture', up);
+  });
+  // Delete removes the selected stop while the bar has the focus
+  track.tabIndex = 0;
+  track.addEventListener('keydown', e => {
+    if (!S.edit) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delStop(); }
+    else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.edit.sel.kind === 'stop') {
+      e.preventDefault();
+      const s = selStop(), d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1);
+      if (s) { s.at = Math.max(0, Math.min(100, Math.round((s.at + d) * 10) / 10)); change(); }
+    }
+  });
+
+  // ---------- the text preview ----------
+  // A label in the area the panel's contents paint in (the panel less the
+  // border's inset), in a font from the scheme being previewed
+  function textFontCss(ft) {
+    const F = window.Fonts;
+    if (!ft) return 'font-family:Tahoma,sans-serif;font-size:13px;line-height:16px;';
+    // ClientScheme fonts scale on the HUD's 480-line base; SourceScheme fonts on 1080
+    const tall = Math.floor(ft.tall * S.yres / (S.kind === 'source' ? 1080 : 480) + 1e-6), ratio = F.ratioFor(ft.name);
+    const w = ft.weight <= 0 ? 400 : Math.max(100, Math.min(900, Math.round(ft.weight / 100) * 100));
+    const sh = [];
+    if (ft.outline) for (const [x, y] of [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]) sh.push(`${x}px ${y}px 0 #000`);
+    if (ft.dropshadow) sh.push('1px 1px 0 #000');
+    if (ft.blur) sh.push(`0 0 ${ft.blur}px currentColor`);
+    return `font-family:${F.cssFamily(ft.name)};font-size:${(tall * ratio).toFixed(2)}px;line-height:${tall}px;font-weight:${w};font-style:${ft.italic ? 'italic' : 'normal'};` +
+      `text-decoration:${[ft.underline && 'underline', ft.strikeout && 'line-through'].filter(Boolean).join(' ') || 'none'};text-shadow:${sh.join(',') || 'none'};` + (ft.antialias ? '' : '-webkit-font-smoothing:none;');
+  }
+  function renderText(b) {
+    const el = $('#btext'), T = S.text, sc = S.scheme;
+    el.hidden = !T.on || !sc;
+    $('#x-on').checked = T.on;
+    $('#tcard').classList.toggle('dim', !T.on);
+    document.querySelectorAll('#x-align [data-a]').forEach(bt => { const on = bt.dataset.a === T.align; bt.classList.toggle('on', on); bt.setAttribute('aria-checked', on); });
+    if (document.activeElement !== $('#x-str')) $('#x-str').value = T.str;
+    if (!sc) return;
+    const [l, t, r, bt] = b ? b.inset : [0, 0, 0, 0];
+    const ft = T.font ? sc.font(T.font, S.yres) : null;
+    const col = resolveRgba(T.color);
+    el.style.cssText = `left:${l}px;top:${t}px;right:${r}px;bottom:${bt}px;justify-content:${{ west: 'flex-start', center: 'center', east: 'flex-end' }[T.align] || 'center'};color:${col ? rgbaCss(col) : '#fff'};` + textFontCss(ft);
+    el.textContent = T.str;
+    $('#x-font').classList.toggle('bad', !!T.font && !ft);
+    $('#x-col').classList.toggle('bad', !col);
+    const info = $('#x-info');
+    if (!T.font) info.textContent = '';
+    else if (!ft) info.innerHTML = `<span class="bad">${esc(T.font)} isn't in this scheme's Fonts</span>`;
+    else {
+      const st = window.Fonts.status(ft.name), tall = Math.floor(ft.tall * S.yres / (S.kind === 'source' ? 1080 : 480) + 1e-6);
+      info.innerHTML = `${esc(ft.name || '(no name)')}, tall ${ft.tall} (${tall}px at ${S.yres}p)${st === 'missing' ? ' <span class="bad">not in the HUD or installed, so a stand-in is used</span>' : st === 'system' ? ' <span class="muted">installed font</span>' : ''}`;
+    }
+  }
+  $('#x-on').addEventListener('change', e => { S.text.on = e.target.checked; persist(); render(); });
+  $('#x-str').addEventListener('input', e => { S.text.str = e.target.value; persist(); render(); });
+  $('#x-align').addEventListener('click', e => { const bt = e.target.closest('[data-a]'); if (!bt) return; S.text.align = bt.dataset.a; persist(); render(); });
+  combos.push(combo($('.fcombo'), {
+    names: () => S.fontNames || [], free: true, none: 'No font (the game\'s default)',
+    meta: n => { const ft = S.scheme && S.scheme.font(n, S.yres); return ft ? `${ft.name} ${ft.tall}` : ''; },
+    get: () => S.text.font, set: v => { v = v.trim(); const m = S.scheme && S.scheme.fonts.get(v.toLowerCase()); S.text.font = m ? m.key : v; persist(); render(); },
+  }));
+  combos.push(combo($('.xcombo'), {
+    names: () => S.colorNames || [], free: true, none: 'White',
+    meta: n => { const c = S.scheme.colors.get(n.toLowerCase()); return c ? c.value : ''; },
+    swatch: n => sw(resolveRgba(n)),
+    get: () => S.text.color, set: v => { S.text.color = v.trim() || '255 255 255 255'; persist(); render(); },
+  }));
+
   // ---------- toolbar and size ----------
   $('#t-slots').addEventListener('change', e => {
     S.slotsOn = e.target.checked; S.hover = S.down = false;
@@ -462,6 +862,8 @@
   grip.addEventListener('dblclick', e => { e.stopPropagation(); S.size = DEFAULT_SIZE.slice(); persist(); render(); });
 
   $('#side').addEventListener('click', e => {
+    const eb = e.target.closest('[data-edit]');
+    if (eb) { e.preventDefault(); openEditor(eb.dataset.edit); return; }
     const a = e.target.closest('[data-file]');
     if (a) { e.preventDefault(); if (a.dataset.file) vscode.postMessage({ type: 'open', fsPath: a.dataset.file, offset: +a.dataset.off || 0 }); }
   });

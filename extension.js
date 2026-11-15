@@ -12,6 +12,7 @@ const VPK = require('./lib/vpk.js');
 const KV = require('./media/kv.js');
 global.KV = KV;
 const { Scheme } = require('./media/scheme.js');
+const Gradient = require('./media/gradient.js');
 
 const VIEW_TYPE = 'tf2SourceScheme.preview';
 const ENGINE_URI = vscode.Uri.parse('tf2-sourcescheme:/SourceSchemeBase.res');
@@ -102,18 +103,7 @@ ${scripts}
     for (const l of layouts) for (const f of l.files) this.watched.add(path.resolve(f.fsPath).toLowerCase());
     post({ type: 'layouts', layouts });
 
-    // fonts named in CustomFontFiles
-    try {
-      const map = new Map(files.map(f => [f.key, Object.assign({}, f)]));
-      const scheme = new Scheme({ files: map, entry: files[0].key, engineKey: HUD.ENGINE_KEY });
-      for (const ff of HUD.fontFiles(chain.root, scheme.customFontList())) {
-        const mtime = fs.statSync(ff.abs).mtimeMs;
-        const sent = this.sentFonts.get(ff.abs);
-        if (sent && sent.mtime === mtime && ff.names.every(n => sent.names.includes(n))) continue;
-        this.sentFonts.set(ff.abs, { mtime, names: ff.names.slice() });
-        post({ type: 'font', path: ff.rel, names: ff.names, data: fs.readFileSync(ff.abs).toString('base64') });
-      }
-    } catch (e) { console.error('[tf2-sourcescheme] font loading failed', e); }
+    sendFonts(post, chain.root, files, files[0].key, HUD.ENGINE_KEY, this.sentFonts);
   }
 
   async onMessage(m) {
@@ -158,6 +148,21 @@ ${scripts}
   }
 }
 
+// Fonts named in a scheme's CustomFontFiles, each sent once (again when the file changes)
+function sendFonts(post, root, files, entry, engineKey, sentFonts) {
+  try {
+    const map = new Map(files.map(f => [f.key, Object.assign({}, f)]));
+    const scheme = new Scheme({ files: map, entry, engineKey });
+    for (const ff of HUD.fontFiles(root, scheme.customFontList())) {
+      const mtime = fs.statSync(ff.abs).mtimeMs;
+      const sent = sentFonts.get(ff.abs);
+      if (sent && sent.mtime === mtime && ff.names.every(n => sent.names.includes(n))) continue;
+      sentFonts.set(ff.abs, { mtime, names: ff.names.slice() });
+      post({ type: 'font', path: ff.rel, names: ff.names, data: fs.readFileSync(ff.abs).toString('base64') });
+    }
+  } catch (e) { console.error('[tf2-sourcescheme] font loading failed', e); }
+}
+
 // The game's own files (stock materials), from the TF2 folder setting, the
 // vscode-vdf extension's, a folder above the HUD, or the Steam libraries
 function gameFor(root) {
@@ -190,6 +195,9 @@ class BorderPreview {
     this.disposables = [];
     this.ready = false;
     this.pending = null; // [name, slot] to show once the webview is ready
+    this.sentFonts = new Map();
+    this.nextEdit = null; // the gradient editor's latest edit, waiting for the one being applied
+    this.editing = false;
 
     const media = vscode.Uri.joinPath(context.extensionUri, 'media');
     panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
@@ -203,10 +211,10 @@ class BorderPreview {
     const w = this.panel.webview;
     const nonce = crypto.randomBytes(16).toString('base64');
     const src = f => w.asWebviewUri(vscode.Uri.joinPath(media, f));
-    const scripts = ['kv.js', 'scheme.js', 'fonts.js', 'vtf.js', 'preview.js', 'borders.js']
+    const scripts = ['kv.js', 'scheme.js', 'fonts.js', 'vtf.js', 'preview.js', 'gradient.js', 'borders.js']
       .map(f => `<script nonce="${nonce}" src="${src(f)}"></script>`).join('\n');
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${w.cspSource} data: blob:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${w.cspSource} data: blob:; img-src ${w.cspSource} data: blob:;">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${src('webview.css')}"><link rel="stylesheet" href="${src('borders.css')}">
 <title>Border Preview</title></head><body>
@@ -218,6 +226,7 @@ ${scripts}
   setEntry(entry) {
     if (entry && this.entry && path.resolve(entry).toLowerCase() === path.resolve(this.entry).toLowerCase()) return;
     this.entry = entry;
+    this.sentFonts.clear();
     this.update(true);
   }
 
@@ -243,6 +252,41 @@ ${scripts}
     this.panel.title = `Borders: ${label}${source ? ' (SourceScheme)' : ''}`;
     post({ type: 'scheme', reset: !!reset, label, kind: source ? 'source' : 'client', entry: chain.files[0] ? chain.files[0].key : null, engineKey: source ? HUD.ENGINE_KEY : null, files,
       missing: chain.missing.map(m => ({ from: path.basename(m.from), ref: m.ref })) });
+    // the scheme's CustomFontFiles, for the text preview
+    if (files.length) sendFonts(post, chain.root, files, files[0].key, source ? HUD.ENGINE_KEY : null, this.sentFonts);
+  }
+
+  // The gradient editor's changes: rewrite the border's inset and sides in its
+  // file, with the editor's settings in a comment above it. Edits that arrive
+  // while one is being applied are coalesced to the latest.
+  editBorder(m) {
+    this.nextEdit = m;
+    if (!this.editing) this.flushEdits();
+  }
+  async flushEdits() {
+    this.editing = true;
+    while (this.nextEdit) {
+      const m = this.nextEdit; this.nextEdit = null;
+      try {
+        const uri = vscode.Uri.file(m.fsPath);
+        const doc = await vscode.workspace.openTextDocument(uri);
+        const text = doc.getText();
+        const colors = new Map(Object.entries(m.colors || {}).map(([k, v]) => [k.trim().toLowerCase(), v]));
+        const resolve = ref => {
+          const c = colors.get(String(ref).trim().toLowerCase());
+          if (c) return c;
+          const n = String(ref).trim().split(/\s+/).map(Number);
+          return n.length >= 3 && n.every(v => !isNaN(v)) ? [n[0], n[1], n[2], n.length > 3 ? n[3] : 255] : null;
+        };
+        const op = Gradient.borderEdit(text, m.name, Gradient.normalize(m.model), resolve);
+        if (!op) { this.panel.webview.postMessage({ type: 'editFailed', name: m.name, file: path.basename(m.fsPath) }); continue; }
+        if (text.slice(op.from, op.to) === op.insert) continue;
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(uri, new vscode.Range(doc.positionAt(op.from), doc.positionAt(op.to)), op.insert);
+        await vscode.workspace.applyEdit(edit);
+      } catch (e) { console.error('[tf2-sourcescheme] gradient edit failed', e); }
+    }
+    this.editing = false;
   }
 
   // Put a border in a slot (0 border_default, 1 border_armed, 2 border_selected)
@@ -264,6 +308,7 @@ ${scripts}
       try { const b = this.root && HUD.readImage(this.root, m.path, gameFor(this.root)); if (b) data = b.toString('base64'); } catch (e) { /* not found */ }
       this.panel.webview.postMessage({ type: 'image', path: m.path, data });
     }
+    if (m.type === 'editBorder') this.editBorder(m);
   }
 
   sendSettings() {
