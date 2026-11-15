@@ -77,7 +77,7 @@
       <div class="bsplit" id="split" title="Drag to resize the side panel. Double-click to reset." role="separator" aria-orientation="vertical"></div>
       <section class="stagewrap" id="stagewrap">
         <div class="bstage" id="stage">
-          <div class="bpanel" id="panel"><div class="btext" id="btext"></div><div class="binset" id="insetbox" hidden></div><div class="bgrip" id="grip" title="Drag to resize. Double-click to reset."></div></div>
+          <div class="bpanel" id="panel"><div class="btext" id="btext"></div><canvas class="bcanvas" id="bcanvas" aria-hidden="true"></canvas><div class="binset" id="insetbox" hidden></div><div class="bgrip" id="grip" title="Drag to resize. Double-click to reset."></div></div>
         </div>
       </section>
       <aside class="side" id="side" aria-label="Border preview settings">
@@ -199,10 +199,8 @@
         if (m) bgc = Preview.over(under, m);
         css0 = `#panel{${Preview.PAINT_FIRST}}#panel::before{${body};z-index:-1}#panel::after{${Preview.BG_OVER}}`;
       } else css0 = `#panel::after{${body}}`;
-    } else if (b) {
-      const ly = Preview.lineLayers(b, under);
-      css0 = `#panel::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;${ly ? `background-image:${ly.img};${ly.geo}` : ''}}`;
     }
+    paintLines(b && b.kind === 'lines' ? b : null, under, w, h);
     let css = `#panel{background:${bgc ? rgbaCss(bgc) : 'transparent'};}` + css0;
     if (b && b.backgroundtype === 2) css += `#panel{border-radius:${Preview.cornerSize(S.yres)}px}`;
     style.textContent = css;
@@ -213,6 +211,32 @@
     box.title = `inset ${l} ${t} ${r} ${bt}`;
     renderText(b);
     renderSide();
+  }
+
+  // Line borders paint into one canvas the panel's size, as Border::Paint
+  // does: 1px lines, left, top, right, bottom, each blended over what's there.
+  // One image (not nine background pieces) so fractional zoom and display
+  // scaling can't open seams between pieces.
+  function paintLines(b, under, w, h) {
+    const cv = $('#bcanvas');
+    cv.hidden = !b;
+    if (!b || !w || !h) return;
+    if (cv.width !== w) cv.width = w;
+    if (cv.height !== h) cv.height = h;
+    const px = new Array(w * h).fill(null);
+    const rect = (x0, y0, x1, y1, c) => {
+      for (let y = Math.max(0, y0); y < Math.min(h, y1); y++)
+        for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) { const k = y * w + x; px[k] = Preview.over(c, px[k] || under); }
+    };
+    const each = (ls, f) => ls.forEach((l, i) => { if (l.rgba[3] > 0) f(l, i); });
+    const { left: L, right: R, top: T, bottom: B } = b.sides;
+    each(L, (l, i) => rect(i, l.start, i + 1, h - l.end, l.rgba));
+    each(T, (l, i) => rect(l.start, i, w - l.end, i + 1, l.rgba));
+    each(R, (l, i) => rect(w - 1 - i, l.start, w - i, h - l.end, l.rgba));
+    each(B, (l, i) => rect(l.start, h - 1 - i, w - l.end, h - i, l.rgba));
+    const ctx = cv.getContext('2d'), img = ctx.createImageData(w, h), d = img.data;
+    for (let k = 0; k < px.length; k++) { const c = px[k]; if (c) { d[k * 4] = c[0]; d[k * 4 + 1] = c[1]; d[k * 4 + 2] = c[2]; d[k * 4 + 3] = c[3]; } }
+    ctx.putImageData(img, 0, 0);
   }
 
   // ---------- side panel ----------
@@ -297,6 +321,7 @@
       el.querySelector('.sdetail').innerHTML = body;
     });
     $('#panel').title = S.slotsOn ? `${{ default: 'Default', armed: 'Hover', pressed: 'Pressed' }[state]}: ${now.name}` : (now.name || '');
+    queueFit();
     $('#ncount').textContent = `${S.names.length} borders`;
     $('#chain').innerHTML = S.scheme.chain.order.map(k => {
       const f = S.files.get(k);
@@ -420,16 +445,19 @@
   const OFFSET_MODES = [['none', 'None'], ['stair', 'Staircase'], ['rstair', 'Reverse staircase'], ['custom', 'Custom']];
   const SIDE_LABEL = { left: 'Left', top: 'Top', right: 'Right', bottom: 'Bottom' };
   const INSET_LABEL = ['Left', 'Top', 'Right', 'Bottom'];
-  // A tiny box with three strips a side, drawn the way the mode offsets them
+  // A tiny box with five strips a side, offset the way the mode writes them
+  // and painted in the game's order (left, top, right, bottom), so Reverse
+  // staircase shows its cut corners and None its crossing lines
   function offsetIcon(mode) {
-    const n = 3, W = 14, shades = ['#5a5a5a', '#9a9a9a', '#e0e0e0'];
-    const off = i => mode === 'stair' ? i : mode === 'rstair' ? n - 1 - i : mode === 'custom' ? [2, 0, 1][i] : 0;
+    const n = 5, W = 14, shades = ['#f2f2f2', '#c4c4c4', '#969696', '#6c6c6c', '#464646'];
+    const off = i => mode === 'stair' ? i : mode === 'rstair' ? n - 1 - i : mode === 'custom' ? [3, 0, 2, 4, 1][i] : 0;
+    const R = (x, y, w, h, c) => w > 0 && h > 0 ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"/>` : '';
     let r = '';
-    for (let i = 0; i < n; i++) {
-      const o = off(i), c = shades[i], len = W - 2 * o;
-      r += `<rect x="${i}" y="${o}" width="1" height="${len}" fill="${c}"/><rect x="${o}" y="${i}" width="${len}" height="1" fill="${c}"/>` +
-        `<rect x="${W - 1 - i}" y="${o}" width="1" height="${len}" fill="${c}"/><rect x="${o}" y="${W - 1 - i}" width="${len}" height="1" fill="${c}"/>`;
-    }
+    const lines = Array.from({ length: n }, (_, i) => ({ i, o: off(i), c: shades[i] }));
+    for (const { i, o, c } of lines) r += R(i, o, 1, W - 2 * o, c);
+    for (const { i, o, c } of lines) r += R(o, i, W - 2 * o, 1, c);
+    for (const { i, o, c } of lines) r += R(W - 1 - i, o, 1, W - 2 * o, c);
+    for (const { i, o, c } of lines) r += R(o, W - 1 - i, W - 2 * o, 1, c);
     return `<svg viewBox="0 0 ${W} ${W}" width="28" height="28" shape-rendering="crispEdges" aria-hidden="true">${r}</svg>`;
   }
   const ged = $('#gedit');
@@ -451,8 +479,13 @@
     <div class="gf"><span class="lbl" id="g-loclbl">Location</span><input class="num" type="number" id="g-loc" min="0" max="100" step="0.1"><span class="muted">%</span>
       <button class="gbtn icon" id="g-del" title="Delete the selected stop" aria-label="Delete the selected stop">🗑</button></div>
     <div class="gf gstopcol"><span class="lbl">Color</span><div class="gcombo">${comboHtml('g-col', 'Stop color: type to search colors, or enter R G B A', 'R G B A')}</div>
-      <input type="color" id="g-pick" title="Pick the stop's R G B (keeps its alpha)"></div>
-    <div class="gf"><span class="lbl">Alpha</span><input type="range" id="g-alpha" min="0" max="255" step="1" aria-label="Stop alpha"><input class="num" type="number" id="g-alphan" min="0" max="255" step="1" aria-label="Stop alpha"></div>
+      <button class="gswatch" id="g-pick" title="Pick a color, with alpha" aria-label="Pick a color, with alpha" aria-haspopup="dialog" aria-expanded="false"><i></i></button></div>
+    <div class="cpick" id="g-cpick" hidden role="dialog" aria-label="Color picker">
+      <div class="cp-sv" id="cp-sv"><div class="cp-h"></div><div class="cp-dot" id="cp-dot"></div></div>
+      <input type="range" class="cp-hue" id="cp-hue" min="0" max="360" step="1" aria-label="Hue">
+      <input type="range" class="cp-alpha" id="cp-alpha" min="0" max="255" step="1" aria-label="Alpha">
+      <div class="cp-nums">${['R', 'G', 'B', 'A'].map((l, i) => `<label><input class="num" type="number" min="0" max="255" step="1" data-ch="${i}" aria-label="${l}"><span class="lbl">${l}</span></label>`).join('')}</div>
+    </div>
     <div class="gf"><span class="lbl">Offsets</span><div class="seg icons" id="g-off" role="radiogroup" aria-label="Offsets">${OFFSET_MODES.map(([v, l]) => `<button data-off="${v}" role="radio" title="${l}" aria-label="${l}">${offsetIcon(v)}</button>`).join('')}</div><span class="muted" id="g-offname"></span></div>
     <div class="gf"><span class="lbl">Inset</span><label class="tog" title="One inset for all four sides"><input type="checkbox" id="g-ilink"> Link</label></div>
     <div id="g-inset"></div>
@@ -510,6 +543,7 @@
 
   function updateEditor() {
     const E = S.edit;
+    queueFit();
     if (!E) { ged.hidden = true; return; }
     const g = G(), M = E.model, sc = S.scheme;
     if (E.sel.kind === 'stop' && !g.stops[E.sel.i]) E.sel = { kind: 'stop', i: 0 };
@@ -554,12 +588,13 @@
     $('#g-loclbl').textContent = E.sel.kind === 'mid' ? 'Midpoint' : 'Location';
     setVal($('#g-loc'), E.sel.kind === 'mid' ? g.stops[E.sel.i].mid : ss ? ss.at : '');
     $('#g-del').disabled = !ss || g.stops.length <= 2;
-    const stopRows = [...document.querySelectorAll('.gstopcol, #g-alpha')];
-    stopRows.forEach(el => el.closest('.gf').classList.toggle('dim', !ss));
+    $('.gstopcol').classList.toggle('dim', !ss);
+    if (!ss) closePicker();
     gcombo.sync();
     const sc0 = ss ? resolveRgba(ss.color) : null;
     $('#g-col').classList.toggle('bad', !!ss && !sc0);
-    if (sc0) { setVal($('#g-pick'), hex(sc0)); setVal($('#g-alpha'), sc0[3]); setVal($('#g-alphan'), sc0[3]); }
+    $('#g-pick i').style.background = sc0 ? rgbaCss(sc0) : 'transparent';
+    if (sc0 && !$('#g-cpick').hidden) syncPicker(sc0);
     // offsets and inset
     document.querySelectorAll('#g-off [data-off]').forEach(bt => { const on = bt.dataset.off === g.offsetMode; bt.classList.toggle('on', on); bt.setAttribute('aria-checked', on); });
     $('#g-offname').textContent = (OFFSET_MODES.find(o => o[0] === g.offsetMode) || [, ''])[1];
@@ -653,13 +688,78 @@
   });
   // the color picker and alpha make the stop a raw R G B A
   const setRgba = f => { const s = selStop(); if (!s) return; const c = (resolveRgba(s.color) || [255, 255, 255, 255]).slice(); f(c); s.color = c.join(' '); change(); };
-  $('#g-pick').addEventListener('input', e => setRgba(c => { const h = e.target.value; c[0] = parseInt(h.slice(1, 3), 16); c[1] = parseInt(h.slice(3, 5), 16); c[2] = parseInt(h.slice(5, 7), 16); }));
-  for (const id of ['#g-alpha', '#g-alphan']) $(id).addEventListener('input', e => { const v = Math.round(+e.target.value); if (e.target.value === '' || !(v >= 0 && v <= 255)) return; setRgba(c => { c[3] = v; }); });
+  // ---- the RGBA color picker: saturation/value square, hue and alpha ----
+  // HSV is kept while it's open, so dragging through grey doesn't lose the hue
+  const cp = { h: 0, s: 0, v: 1, a: 255 };
+  function rgb2hsv([r, g, b]) {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return { h: (h * 60 + 360) % 360, s: mx ? d / mx : 0, v: mx };
+  }
+  function hsv2rgb(h, s, v) {
+    const f = n => { const k = (n + h / 60) % 6; return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255); };
+    return [f(5), f(3), f(1)];
+  }
+  const pickerRgba = () => hsv2rgb(cp.h, cp.s, cp.v).concat(cp.a);
+  function drawPicker() {
+    const rgb = hsv2rgb(cp.h, cp.s, cp.v);
+    $('#cp-sv').style.background = `hsl(${cp.h} 100% 50%)`;
+    Object.assign($('#cp-dot').style, { left: cp.s * 100 + '%', top: (1 - cp.v) * 100 + '%', background: `rgb(${rgb.join(',')})` });
+    $('#cp-alpha').style.setProperty('--c', `rgb(${rgb.join(',')})`);
+    setVal($('#cp-hue'), Math.round(cp.h)); setVal($('#cp-alpha'), cp.a);
+    pickerRgba().forEach((v, i) => setVal($(`#g-cpick [data-ch="${i}"]`), v));
+  }
+  // the stop changed elsewhere (typed, picked from the list): follow it unless it's the color we just set
+  function syncPicker(c) {
+    if (c.join(' ') === pickerRgba().join(' ')) return;
+    const hsv = rgb2hsv(c);
+    cp.s = hsv.s; cp.v = hsv.v; cp.a = c[3];
+    if (hsv.s > 0 && hsv.v > 0) cp.h = hsv.h;
+    drawPicker();
+  }
+  const fromPicker = () => { drawPicker(); setRgba(c => { const n = pickerRgba(); for (let i = 0; i < 4; i++) c[i] = n[i]; }); };
+  function openPicker() {
+    const s = selStop(); if (!s) return;
+    queueFit();
+    $('#g-cpick').hidden = false; $('#g-pick').setAttribute('aria-expanded', 'true');
+    cp.h = 0; syncPicker((resolveRgba(s.color) || [255, 255, 255, 255]).slice()); drawPicker();
+  }
+  function closePicker() { const p = $('#g-cpick'); if (p.hidden) return; p.hidden = true; $('#g-pick').setAttribute('aria-expanded', 'false'); }
+  $('#g-pick').addEventListener('click', () => { if ($('#g-cpick').hidden) openPicker(); else closePicker(); });
+  document.addEventListener('pointerdown', e => { if (!e.target.closest('#g-cpick, #g-pick')) closePicker(); });
+  $('#g-cpick').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closePicker(); $('#g-pick').focus(); } });
+  const sv = $('#cp-sv');
+  sv.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); sv.setPointerCapture(e.pointerId);
+    const at = ev => {
+      const r = sv.getBoundingClientRect();
+      cp.s = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      cp.v = 1 - Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      fromPicker();
+    };
+    at(e);
+    const up = () => { sv.removeEventListener('pointermove', at); sv.removeEventListener('pointerup', up); sv.removeEventListener('lostpointercapture', up); };
+    sv.addEventListener('pointermove', at); sv.addEventListener('pointerup', up); sv.addEventListener('lostpointercapture', up);
+  });
+  $('#cp-hue').addEventListener('input', e => { cp.h = +e.target.value; fromPicker(); });
+  $('#cp-alpha').addEventListener('input', e => { cp.a = +e.target.value; fromPicker(); });
+  $('#g-cpick').addEventListener('input', e => {
+    const el = e.target.closest('[data-ch]');
+    if (!el || el.value === '') return;
+    const v = Math.max(0, Math.min(255, Math.round(+el.value) || 0)), c = pickerRgba();
+    c[+el.dataset.ch] = v;
+    const hsv = rgb2hsv(c);
+    cp.s = hsv.s; cp.v = hsv.v; cp.a = c[3]; if (hsv.s > 0 && hsv.v > 0) cp.h = hsv.h;
+    fromPicker();
+  });
   $('#g-off').addEventListener('click', e => {
     const bt = e.target.closest('[data-off]'), g = G();
     if (!bt || bt.dataset.off === g.offsetMode) return;
-    // custom starts from what the previous method wrote, and shows the table to edit it in
-    if (bt.dataset.off === 'custom') { g.custom = Gradient.offsetsFor(g); $('#g-details').open = true; }
+    // custom starts from what the previous method wrote (edit it in the strip table)
+    if (bt.dataset.off === 'custom') g.custom = Gradient.offsetsFor(g);
     g.offsetMode = bt.dataset.off; change();
   });
   $('#g-lines').addEventListener('change', e => {
@@ -747,7 +847,17 @@
   });
 
   // ---------- the side panel's width ----------
-  const applySideW = () => { S.sideW = Math.round(Math.max(300, Math.min(S.sideW, window.innerWidth - 200))); $('#bmain').style.setProperty('--sidew', S.sideW + 'px'); };
+  let fitQueued = false;
+  function queueFit() { if (fitQueued) return; fitQueued = true; requestAnimationFrame(() => { fitQueued = false; if (!S.resizingSide) applySideW(); }); }
+  // The width you dragged it to, grown when something inside wouldn't fit, so
+  // it never needs scrolling sideways
+  const applySideW = () => {
+    S.sideW = Math.round(Math.max(300, Math.min(S.sideW, window.innerWidth - 200)));
+    const main = $('#bmain'), side = $('#side');
+    main.style.setProperty('--sidew', S.sideW + 'px');
+    const over = side.scrollWidth - side.clientWidth;
+    if (over > 0) main.style.setProperty('--sidew', Math.min(S.sideW + over + 2, Math.max(S.sideW, window.innerWidth - 120)) + 'px');
+  };
   applySideW();
   window.addEventListener('resize', applySideW);
   const split = $('#split');
@@ -755,7 +865,7 @@
     if (e.button !== 0) return;
     e.preventDefault();
     split.setPointerCapture(e.pointerId);
-    const x0 = e.clientX, w0 = S.sideW;
+    const x0 = e.clientX, w0 = parseFloat($('#bmain').style.getPropertyValue('--sidew')) || S.sideW;
     document.body.classList.add('pv-resizing', 'rs-ew');
     const move = ev => { S.sideW = w0 - (ev.clientX - x0); applySideW(); };
     const up = () => {
