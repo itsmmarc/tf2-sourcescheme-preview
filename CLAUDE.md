@@ -4,7 +4,7 @@ A VS Code extension that previews a Team Fortress 2 HUD's `resource/sourcescheme
 
 It also has a border preview: one resizable panel drawn with borders from `resource/clientscheme.res` or `resource/sourcescheme.res` and its `#base` chain (a sourcescheme chain ends with the built-in `SourceSchemeBase.res`; a file in both chains uses the ClientScheme).
 
-Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.7.0.
+Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.7.1.
 
 ## Build and install
 
@@ -115,6 +115,7 @@ Sources: Source SDK 2013 (`ValveSoftware/source-sdk-2013`, `src/vgui2/vgui_contr
 
 **Gradient editor and text preview** (border preview, 0.7.0)
 - The user's answers: writes live into the file; raw `R G B A` for blended strips, with a searchable dropdown of scheme colors for stops; settings saved in a comment above the border; Smooth and Stripes only; stop 0% is line 1 (outer); link-sides toggle (on by default); offsets None/Staircase/Reverse staircase/Custom; inset as four linked sliders, 0 to the thickness; thickness slider 1–32, any number typed. The editor is docked in the side panel and edits existing line borders only.
+- Layout after the user's review (0.7.1): the side panel is 380px by default and resizable from its left edge (saved as `sideW`); the strips bar sits directly above the gradient bar; offsets are icon radio buttons (a tiny box drawn in each mode); the strip color/offset table is in a collapsed `<details>` (Custom opens it); no strip-count summary label; sliders are styled with theme colors; Delete removes the selected stop unless a text field has the focus; the text preview is off by default.
 - Lines have no engine limit that we know of (`Border::ParseSideSettings` counts the side's subkeys), and each is 1 screen px at any resolution.
 - Text preview fonts: ClientScheme fonts are assumed to scale by screen height ÷ 480 (HUD proportional base), SourceScheme fonts by ÷ 1080. The ClientScheme scaling hasn't been checked in-game.
 

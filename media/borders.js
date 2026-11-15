@@ -41,11 +41,12 @@
     zoom: saved.zoom || 1, bg: saved.bg || '', showInset: !!saved.showInset,
     hover: false, down: false,
     // the text preview: a label in the panel's inset area, in one of the scheme's fonts
-    text: Object.assign({ on: true, str: 'Sample Text', font: 'Default', align: 'center', color: '255 255 255 255' }, saved.text || {}),
+    sideW: saved.sideW || 380,
+    text: Object.assign({ on: false, str: 'Sample Text', font: 'Default', align: 'center', color: '255 255 255 255' }, saved.text || {}),
     edit: null, // the gradient editor: { name, fsPath, model, side, sel, dirty, sentAt, fromComment }
   };
   while (S.slots.length < 3) S.slots.push('');
-  const persist = () => vscode.setState({ slots: S.slots, slotsOn: S.slotsOn, target: S.target, size: S.size, zoom: S.zoom, bg: S.bg, showInset: S.showInset, text: S.text });
+  const persist = () => vscode.setState({ slots: S.slots, slotsOn: S.slotsOn, target: S.target, size: S.size, zoom: S.zoom, bg: S.bg, showInset: S.showInset, text: S.text, sideW: S.sideW });
   const scale = () => S.yres / 480; // HUD panels are laid out on the 480-line proportional base
   const hpx = v => Math.floor(v * scale() + 1e-6);
   const resolveRgba = ref => { const r = S.scheme && S.scheme.resolve(ref); return r && r.ok ? r.rgba : null; };
@@ -72,7 +73,8 @@
       <label class="lbl" for="t-zoom">Zoom</label>
       <select id="t-zoom">${ZOOMS.map(z => `<option value="${z}">${z * 100}%</option>`).join('')}</select>
     </header>
-    <main class="main">
+    <main class="main bmain" id="bmain">
+      <div class="bsplit" id="split" title="Drag to resize the side panel. Double-click to reset." role="separator" aria-orientation="vertical"></div>
       <section class="stagewrap" id="stagewrap">
         <div class="bstage" id="stage">
           <div class="bpanel" id="panel"><div class="btext" id="btext"></div><div class="binset" id="insetbox" hidden></div><div class="bgrip" id="grip" title="Drag to resize. Double-click to reset."></div></div>
@@ -418,6 +420,18 @@
   const OFFSET_MODES = [['none', 'None'], ['stair', 'Staircase'], ['rstair', 'Reverse staircase'], ['custom', 'Custom']];
   const SIDE_LABEL = { left: 'Left', top: 'Top', right: 'Right', bottom: 'Bottom' };
   const INSET_LABEL = ['Left', 'Top', 'Right', 'Bottom'];
+  // A tiny box with three strips a side, drawn the way the mode offsets them
+  function offsetIcon(mode) {
+    const n = 3, W = 14, shades = ['#5a5a5a', '#9a9a9a', '#e0e0e0'];
+    const off = i => mode === 'stair' ? i : mode === 'rstair' ? n - 1 - i : mode === 'custom' ? [2, 0, 1][i] : 0;
+    let r = '';
+    for (let i = 0; i < n; i++) {
+      const o = off(i), c = shades[i], len = W - 2 * o;
+      r += `<rect x="${i}" y="${o}" width="1" height="${len}" fill="${c}"/><rect x="${o}" y="${i}" width="${len}" height="1" fill="${c}"/>` +
+        `<rect x="${W - 1 - i}" y="${o}" width="1" height="${len}" fill="${c}"/><rect x="${o}" y="${W - 1 - i}" width="${len}" height="1" fill="${c}"/>`;
+    }
+    return `<svg viewBox="0 0 ${W} ${W}" width="28" height="28" shape-rendering="crispEdges" aria-hidden="true">${r}</svg>`;
+  }
   const ged = $('#gedit');
   ged.innerHTML = `
     <div class="ghead"><h3>Gradient editor</h3><button class="gbtn" id="g-close" title="Close the editor (your changes are already in the file)">Done</button></div>
@@ -429,7 +443,8 @@
       <button class="gbtn" id="g-rev" title="Flip the gradient">Reverse</button></div>
     <div class="gf"><span class="lbl">Thickness</span><input type="range" id="g-n" min="1" max="${Gradient.MAX_SLIDER}" step="1" aria-label="Thickness (strips)">
       <input class="num" type="number" id="g-nn" min="1" max="256" step="1" aria-label="Thickness (strips)"><span class="muted">strips</span></div>
-    <div class="gtrack" id="g-track" title="Click to add a stop. Drag a stop to move it, or down off the bar to remove it. Drag a diamond to move the midpoint.">
+    <div class="gtrack" id="g-track" title="Click to add a stop. Drag a stop to move it, or down off the bar to remove it (or select it and press Delete). Drag a diamond to move the midpoint.">
+      <div class="gstrips" id="g-strips" title="The strips that are written, outer edge first"></div>
       <div class="gbar" id="g-bar"></div>
       <div class="gstops" id="g-stops"></div>
     </div>
@@ -438,12 +453,10 @@
     <div class="gf gstopcol"><span class="lbl">Color</span><div class="gcombo">${comboHtml('g-col', 'Stop color: type to search colors, or enter R G B A', 'R G B A')}</div>
       <input type="color" id="g-pick" title="Pick the stop's R G B (keeps its alpha)"></div>
     <div class="gf"><span class="lbl">Alpha</span><input type="range" id="g-alpha" min="0" max="255" step="1" aria-label="Stop alpha"><input class="num" type="number" id="g-alphan" min="0" max="255" step="1" aria-label="Stop alpha"></div>
-    <div class="gf"><span class="lbl">Offsets</span><select id="g-off">${OFFSET_MODES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+    <div class="gf"><span class="lbl">Offsets</span><div class="seg icons" id="g-off" role="radiogroup" aria-label="Offsets">${OFFSET_MODES.map(([v, l]) => `<button data-off="${v}" role="radio" title="${l}" aria-label="${l}">${offsetIcon(v)}</button>`).join('')}</div><span class="muted" id="g-offname"></span></div>
     <div class="gf"><span class="lbl">Inset</span><label class="tog" title="One inset for all four sides"><input type="checkbox" id="g-ilink"> Link</label></div>
     <div id="g-inset"></div>
-    <div class="gf"><span class="lbl">Strips</span><span class="muted" id="g-sum"></span></div>
-    <div class="gstrips" id="g-strips"></div>
-    <table class="glines" id="g-lines"></table>`;
+    <details class="gdetails" id="g-details"><summary>Strip colors and offsets</summary><table class="glines" id="g-lines"></table></details>`;
 
   const G = () => S.edit && Gradient.groupFor(S.edit.model, S.edit.side);
   const selStop = () => { const g = G(); return g && S.edit.sel.kind === 'stop' ? g.stops[S.edit.sel.i] : null; };
@@ -548,7 +561,8 @@
     $('#g-col').classList.toggle('bad', !!ss && !sc0);
     if (sc0) { setVal($('#g-pick'), hex(sc0)); setVal($('#g-alpha'), sc0[3]); setVal($('#g-alphan'), sc0[3]); }
     // offsets and inset
-    setVal($('#g-off'), g.offsetMode);
+    document.querySelectorAll('#g-off [data-off]').forEach(bt => { const on = bt.dataset.off === g.offsetMode; bt.classList.toggle('on', on); bt.setAttribute('aria-checked', on); });
+    $('#g-offname').textContent = (OFFSET_MODES.find(o => o[0] === g.offsetMode) || [, ''])[1];
     $('#g-ilink').checked = M.insetLink;
     const maxN = Math.max(...Object.values(M.groups).map(x => x.n));
     const imax = Math.max(1, maxN, ...M.inset);
@@ -560,7 +574,6 @@
     } else ins.querySelectorAll('[data-in]').forEach(el => { if (el.type === 'range') el.max = imax; setVal(el, M.inset[+el.dataset.in]); });
     // what gets written: each strip, its color and its offset
     const lines = Gradient.linesFor(g, resolveRgba);
-    $('#g-sum').textContent = `${g.n} × 1px${M.link ? ', every side' : `, ${SIDE_LABEL[E.side].toLowerCase()}`}. Strips never scale: ${g.n}px at any resolution.`;
     $('#g-strips').innerHTML = lines.map((l, i) => `<i style="background:${rgbaCss(l.rgba)}" title="${i + 1}: ${esc(l.ref)}"></i>`).join('');
     const tb = $('#g-lines');
     if (!tb.contains(document.activeElement)) {
@@ -642,11 +655,12 @@
   const setRgba = f => { const s = selStop(); if (!s) return; const c = (resolveRgba(s.color) || [255, 255, 255, 255]).slice(); f(c); s.color = c.join(' '); change(); };
   $('#g-pick').addEventListener('input', e => setRgba(c => { const h = e.target.value; c[0] = parseInt(h.slice(1, 3), 16); c[1] = parseInt(h.slice(3, 5), 16); c[2] = parseInt(h.slice(5, 7), 16); }));
   for (const id of ['#g-alpha', '#g-alphan']) $(id).addEventListener('input', e => { const v = Math.round(+e.target.value); if (e.target.value === '' || !(v >= 0 && v <= 255)) return; setRgba(c => { c[3] = v; }); });
-  $('#g-off').addEventListener('change', e => {
-    const g = G();
-    // custom starts from what the previous method wrote
-    if (e.target.value === 'custom') g.custom = Gradient.offsetsFor(g);
-    g.offsetMode = e.target.value; change();
+  $('#g-off').addEventListener('click', e => {
+    const bt = e.target.closest('[data-off]'), g = G();
+    if (!bt || bt.dataset.off === g.offsetMode) return;
+    // custom starts from what the previous method wrote, and shows the table to edit it in
+    if (bt.dataset.off === 'custom') { g.custom = Gradient.offsetsFor(g); $('#g-details').open = true; }
+    g.offsetMode = bt.dataset.off; change();
   });
   $('#g-lines').addEventListener('change', e => {
     const el = e.target.closest('[data-ci]');
@@ -674,6 +688,7 @@
   track.addEventListener('pointerdown', e => {
     if (e.button !== 0 || !S.edit) return;
     e.preventDefault();
+    track.focus({ preventScroll: true }); // so Delete and the arrow keys act on the stop
     const g = G(), r = $('#g-bar').getBoundingClientRect();
     const pct = x => Math.round(Math.max(0, Math.min(100, (x - r.left) / r.width * 100)) * 10) / 10;
     const hitStop = e.target.closest('[data-stop]'), hitMid = e.target.closest('[data-mid]');
@@ -715,13 +730,41 @@
   track.tabIndex = 0;
   track.addEventListener('keydown', e => {
     if (!S.edit) return;
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); delStop(); }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); delStop(); }
     else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.edit.sel.kind === 'stop') {
       e.preventDefault();
       const s = selStop(), d = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1);
       if (s) { s.at = Math.max(0, Math.min(100, Math.round((s.at + d) * 10) / 10)); change(); }
     }
   });
+
+  // Delete also removes it with the focus anywhere but a text field
+  document.addEventListener('keydown', e => {
+    if (!S.edit || e.key !== 'Delete' || S.edit.sel.kind !== 'stop') return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !/^(range|checkbox|radio|color)$/.test(t.type))) return;
+    e.preventDefault(); delStop();
+  });
+
+  // ---------- the side panel's width ----------
+  const applySideW = () => { S.sideW = Math.round(Math.max(300, Math.min(S.sideW, window.innerWidth - 200))); $('#bmain').style.setProperty('--sidew', S.sideW + 'px'); };
+  applySideW();
+  window.addEventListener('resize', applySideW);
+  const split = $('#split');
+  split.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    split.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, w0 = S.sideW;
+    document.body.classList.add('pv-resizing', 'rs-ew');
+    const move = ev => { S.sideW = w0 - (ev.clientX - x0); applySideW(); };
+    const up = () => {
+      split.removeEventListener('pointermove', move); split.removeEventListener('pointerup', up); split.removeEventListener('lostpointercapture', up);
+      document.body.classList.remove('pv-resizing', 'rs-ew'); persist();
+    };
+    split.addEventListener('pointermove', move); split.addEventListener('pointerup', up); split.addEventListener('lostpointercapture', up);
+  });
+  split.addEventListener('dblclick', () => { S.sideW = 380; applySideW(); persist(); });
 
   // ---------- the text preview ----------
   // A label in the area the panel's contents paint in (the panel less the
