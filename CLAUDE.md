@@ -161,7 +161,7 @@ Sources: Source SDK 2013 (`ValveSoftware/source-sdk-2013`, `src/vgui2/vgui_contr
 ## Console and server browser layouts
 
 - The console (`CConsoleDialog`/`CConsolePanel`) has no .res file: its layout is all in `PerformLayout`. A HUD can only change its colors and fonts.
-- The server browser does have .res files, in `platform/servers/` (`dialogserverbrowser.res`, `internetgamespage.res`, `internetgamespage_filters.res`, `customgamespage.res`, `blacklistedserverspage.res`, ...). TF2 loads a HUD's copy from `servers/` in the HUD root (user-tested with `servers/dialogserverbrowser.res`), even though it ignores a HUD's `ServerBrowser_*` strings. The preview still draws the stock layouts; it doesn't read the HUD's copies yet.
+- The server browser does have .res files, in `platform/servers/` (`dialogserverbrowser.res`, `internetgamespage.res`, `internetgamespage_filters.res`, `customgamespage.res`, `blacklistedserverspage.res`, ...). TF2 loads a HUD's copy from `servers/` in the HUD root, even though it ignores a HUD's `ServerBrowser_*` strings. User-tested: `dialogserverbrowser.res` (the window), and every tab (Internet, Favorites, History, Spectate, LAN, Friends) showed the labels of `customgamespage_filters.res`, not `internetgamespage*.res`; the popup dialogs weren't checked. The preview still draws the stock layouts; it doesn't read the HUD's copies yet.
 
 ## Inspector
 
