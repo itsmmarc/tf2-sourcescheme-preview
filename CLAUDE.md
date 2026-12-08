@@ -4,7 +4,7 @@ A VS Code extension that previews a Team Fortress 2 HUD's `resource/sourcescheme
 
 It also has a border preview: one resizable panel drawn with borders from `resource/clientscheme.res` or `resource/sourcescheme.res` and its `#base` chain (a sourcescheme chain ends with the built-in `SourceSchemeBase.res`; a file in both chains uses the ClientScheme).
 
-Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.6.9.
+Repo: https://github.com/itsmmarc/tf2-sourcescheme-preview (default branch `main`). Current version is 0.6.10.
 
 ## Build and install
 
@@ -105,6 +105,7 @@ Sources: Source SDK 2013 (`ValveSoftware/source-sdk-2013`, `src/vgui2/vgui_contr
 **Panel keys read from any border** (`Panel::SetBorder`, `Panel::PaintTraverse`, `Panel::DrawBox`; checked against the user's 1440p screenshot of a `paintfirst` white image `TabActiveBorder`)
 - `backgroundtype 2` rounds the panel's own background, not the border: `PaintBackground` draws it with `DrawBox`, four `vgui/hud/8x800corner*` quarter-circle textures in the background color. Corners are `max(floor(8 × screenHeight / 480) / 2, 8)` px, so 12px at 1440p. The border stays square, so a border painted under the background shows in the corners. `0` (default) is a plain rect; `1` is a single texture.
 - `paintfirst 1` paints the border before the background and text instead of after the children. The background then blends over the border: `29 26 32 217` over the 241 white gave 104 in-game, in linear light. The preview puts such image borders on a `::before` under a `::after` copy of the background, blended over the texture's average color (`imageMean`). Line borders ignore `paintfirst` in the preview.
+- A `scalable_image` border without a `paintfirst` key paints first. JumpHUD's `FrameBorder` (a 32px nine-slice with a 235-alpha middle and no `paintfirst`) fills the window *under* its contents in-game (user's 1440p options screenshot). `ScalableImageBorder.cpp` isn't public, so this comes from that screenshot. Plain `image` borders still default to 0 (untested).
 
 **Button border keys** (`CExButton::GetBorder`, `src/game/client/econ/econ_controls.cpp`)
 - HUD buttons read `border_default`, `border_armed`, `border_selected` and `border_disabled`. There is no `border_depressed`.

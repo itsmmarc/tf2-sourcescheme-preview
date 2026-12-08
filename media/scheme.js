@@ -139,8 +139,11 @@
       const inset = ints(val('inset'), 4);
       // read by the panel, whatever the border type: "backgroundtype" 2 rounds the
       // panel's own background (Panel::SetBorder), "paintfirst" paints the border
-      // before that background (Panel::PaintTraverse)
-      const backgroundtype = +(val('backgroundtype') || 0), paintfirst = !!+(val('paintfirst') || 0);
+      // before that background (Panel::PaintTraverse). A scalable_image border
+      // without the key paints first: in-game a window's FrameBorder fills the
+      // window under its contents, not over them (JumpHUD, 1440p screenshot)
+      const backgroundtype = +(val('backgroundtype') || 0), pf = val('paintfirst');
+      const paintfirst = pf === undefined ? type === 'scalable_image' : !!+pf;
       if (type === 'image' || type === 'scalable_image') {
         return { kind: 'image', name: m.key, via, inset, scalable: type === 'scalable_image', image: val('image') || '', color: val('color') || '',
           srcW: +(val('src_corner_width') || 0), srcH: +(val('src_corner_height') || 0),
